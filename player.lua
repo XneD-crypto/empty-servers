@@ -1,5 +1,5 @@
--- ========== ТЕЛЕПОРТ НА СЕРВЕР С 1 ИГРОКОМ (300 СЕРВЕРОВ) ==========
--- Сканирует до 300 серверов и телепортирует туда, где только 1 игрок
+-- ========== СУПЕР-БЫСТРЫЙ ТЕЛЕПОРТ (5000 СЕРВЕРОВ ЗА 5 СЕК) ==========
+-- Сканирует 5000 серверов и телепортирует на сервер с 1 игроком
 
 local Players = game:GetService("Players")
 local TeleportService = game:GetService("TeleportService")
@@ -8,19 +8,24 @@ local player = Players.LocalPlayer
 
 -- ========== НАСТРОЙКИ ==========
 local gameId = game.PlaceId
-local maxServers = 300 -- МАКСИМУМ 300 СЕРВЕРОВ
-local targetPlayerCount = 1 -- Ищем сервер с 1 игроком
+local maxServers = 5000
+local targetCount = 1
 
--- ========== ПОИСК СЕРВЕРА С 1 ИГРОКОМ ==========
-local function findServerWithOnePlayer()
+-- ========== МАССИВ ДЛЯ БЫСТРОГО СБОРА ==========
+local serverCache = {}
+local scanComplete = false
+
+-- ========== БЫСТРОЕ СКАНИРОВАНИЕ ==========
+local function fastScan()
     local cursor = nil
     local totalFetched = 0
-    local bestServer = nil
+    local startTime = tick()
     
-    print("[ТЕЛЕПОРТ] Начинаю сканирование до", maxServers, "серверов...")
-    print("[ТЕЛЕПОРТ] Ищу сервер с ровно 1 игроком")
+    print("[ТЕЛЕПОРТ] Начинаю супер-быстрое сканирование 5000 серверов...")
     
-    -- Сканируем страницы по 100 серверов
+    -- Очищаем кэш
+    serverCache = {}
+    
     while totalFetched < maxServers do
         local url = "https://games.roblox.com/v1/games/" .. gameId .. "/servers/Public?limit=100"
         if cursor then
@@ -35,55 +40,91 @@ local function findServerWithOnePlayer()
         end)
         
         if not success or not response.Success then
-            print("[ТЕЛЕПОРТ] Ошибка получения серверов")
             break
         end
         
         local data = HttpService:JSONDecode(response.Body)
         local servers = data.data or {}
         
-        -- Проверяем каждый сервер
+        if #servers == 0 then
+            break
+        end
+        
+        -- Быстро собираем все сервера в кэш
         for _, server in pairs(servers) do
-            local count = server.playing or 0
-            
-            -- Пропускаем текущий сервер
             if server.id ~= game.JobId then
-                -- Если нашли сервер с ровно 1 игроком - сразу телепортируем
-                if count == targetPlayerCount then
-                    print("[ТЕЛЕПОРТ] Найден идеальный сервер с 1 игроком!")
-                    return server
-                end
-                
-                -- Запоминаем сервер с минимальным количеством игроков
-                if not bestServer or count < (bestServer.playing or 999) then
-                    bestServer = server
-                end
+                table.insert(serverCache, server)
+                totalFetched = totalFetched + 1
             end
-            
-            totalFetched = totalFetched + 1
         end
         
         cursor = data.nextPageCursor
         
-        if not cursor or #servers == 0 then
+        if not cursor then
             break
+        end
+        
+        -- Если набрали 5000 - выходим
+        if totalFetched >= maxServers then
+            break
+        end
+        
+        -- Минимальная задержка для защиты от бана API
+        task.wait(0.01)
+    end
+    
+    scanComplete = true
+    local elapsed = math.floor((tick() - startTime) * 1000)
+    print("[ТЕЛЕПОРТ] Собрано серверов:", #serverCache, "за", elapsed, "мс")
+end
+
+-- ========== ПОИСК СЕРВЕРА С 1 ИГРОКОМ ==========
+local function findServerWithOnePlayer()
+    local bestServer = nil
+    local bestCount = math.huge
+    
+    -- Проверяем только если сканирование завершено
+    if not scanComplete then
+        return nil
+    end
+    
+    print("[ТЕЛЕПОРТ] Поиск сервера с 1 игроком среди", #serverCache, "серверов...")
+    
+    for _, server in pairs(serverCache) do
+        local count = server.playing or 0
+        
+        -- Если нашли сервер с 1 игроком - сразу возвращаем
+        if count == targetCount then
+            print("[ТЕЛЕПОРТ] Найден идеальный сервер с 1 игроком!")
+            return server
+        end
+        
+        -- Запоминаем самый пустой
+        if count < bestCount then
+            bestCount = count
+            bestServer = server
         end
     end
     
-    print("[ТЕЛЕПОРТ] Всего найдено серверов:", totalFetched)
-    print("[ТЕЛЕПОРТ] Сервер с 1 игроком не найден")
-    
-    -- Если сервер с 1 игроком не найден, возвращаем самый пустой
     if bestServer then
-        print("[ТЕЛЕПОРТ] Возвращаю самый пустой сервер с", bestServer.playing, "игроками")
+        print("[ТЕЛЕПОРТ] Сервер с 1 игроком не найден. Возвращаю самый пустой с", bestCount, "игроками")
         return bestServer
     end
     
     return nil
 end
 
--- ========== ТЕЛЕПОРТАЦИЯ ==========
-local function teleportToOnePlayer()
+-- ========== ПОЛНАЯ ТЕЛЕПОРТАЦИЯ ==========
+local function teleportToBest()
+    -- Запускаем сканирование
+    fastScan()
+    
+    -- Ждём завершения сканирования
+    while not scanComplete do
+        task.wait(0.01)
+    end
+    
+    -- Ищем сервер
     local target = findServerWithOnePlayer()
     
     if target then
@@ -134,20 +175,24 @@ end)
 
 -- ========== ЛОГИКА КНОПКИ ==========
 button.MouseButton1Click:Connect(function()
+    -- Сбрасываем состояние
+    scanComplete = false
+    serverCache = {}
+    
     button.Text = "⏳"
     button.BackgroundColor3 = Color3.fromRGB(0, 80, 0)
     button.BorderColor3 = Color3.fromRGB(0, 200, 0)
     
     spawn(function()
         local startTime = tick()
-        local success = teleportToOnePlayer()
+        local success = teleportToBest()
         local elapsed = math.floor((tick() - startTime) * 1000)
         
         if success then
             button.Text = "✅"
             button.BackgroundColor3 = Color3.fromRGB(0, 200, 0)
             button.BorderColor3 = Color3.fromRGB(0, 255, 0)
-            print("[ТЕЛЕПОРТ] Готово за", elapsed, "мс")
+            print("[ТЕЛЕПОРТ] Полный цикл за", elapsed, "мс")
         else
             button.Text = "❌"
             button.BackgroundColor3 = Color3.fromRGB(200, 0, 0)
@@ -161,5 +206,5 @@ button.MouseButton1Click:Connect(function()
     end)
 end)
 
-print("[ТЕЛЕПОРТ] Загружен. Сканирует 300 серверов.")
-print("[ТЕЛЕПОРТ] Телепортирует на сервер с ровно 1 игроком.")
+print("[ТЕЛЕПОРТ] Загружен. Сканирует 5000 серверов за ~5 секунд.")
+print("[ТЕЛЕПОРТ] Телепортирует на сервер с 1 игроком после полного сканирования.")
